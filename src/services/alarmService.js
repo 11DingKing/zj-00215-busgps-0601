@@ -1,0 +1,396 @@
+const db = require("../db/database");
+const {
+  haversineDistance,
+  distanceToRoutePath,
+  getAlarmLevelByType,
+} = require("../utils/geo");
+
+const DEVIATION_THRESHOLD = 50;
+const LATE_THRESHOLD_MINUTES = 5;
+const OFFLINE_THRESHOLD_SECONDS = 30;
+const ALARM_COOLDOWN_SECONDS = 60;
+
+function checkSpeeding(vehicleId, speed, timestamp) {
+  const vehicle = db
+    .prepare("SELECT * FROM vehicles WHERE id = ?")
+    .get(vehicleId);
+  if (!vehicle || !vehicle.route_id) return null;
+
+  const route = db
+    .prepare("SELECT * FROM routes WHERE id = ?")
+    .get(vehicle.route_id);
+  if (!route || !route.speed_limit) return null;
+
+  if (speed > route.speed_limit) {
+    const recentAlarm = db
+      .prepare(
+        `
+      SELECT id FROM alarms 
+      WHERE vehicle_id = ? AND alarm_type = 'speeding' AND status = 'pending'
+      AND trigger_time > datetime(?, '-' || ? || ' seconds')
+    `,
+      )
+      .get(vehicleId, timestamp, ALARM_COOLDOWN_SECONDS);
+
+    if (recentAlarm) return null;
+
+    const alarmLevel = speed > route.speed_limit * 1.2 ? "serious" : "warning";
+
+    return {
+      vehicle_id: vehicleId,
+      alarm_type: "speeding",
+      alarm_level: alarmLevel,
+      title: `车辆超速 - ${vehicle.plate_no}`,
+      description: `当前速度 ${speed.toFixed(1)} km/h，限速 ${route.speed_limit} km/h`,
+      speed: speed,
+      speed_limit: route.speed_limit,
+      trigger_time: timestamp,
+    };
+  }
+
+  return null;
+}
+
+function checkDeviation(vehicleId, lat, lng, timestamp) {
+  const vehicle = db
+    .prepare("SELECT * FROM vehicles WHERE id = ?")
+    .get(vehicleId);
+  if (!vehicle || !vehicle.route_id) return null;
+
+  const pathPoints = db
+    .prepare(
+      `
+    SELECT latitude, longitude, point_order 
+    FROM route_path_points 
+    WHERE route_id = ? 
+    ORDER BY point_order
+  `,
+    )
+    .all(vehicle.route_id);
+
+  if (pathPoints.length < 2) return null;
+
+  const { distance } = distanceToRoutePath(lat, lng, pathPoints);
+
+  if (distance > DEVIATION_THRESHOLD) {
+    const recentAlarm = db
+      .prepare(
+        `
+      SELECT id FROM alarms 
+      WHERE vehicle_id = ? AND alarm_type = 'deviation' AND status = 'pending'
+      AND trigger_time > datetime(?, '-' || ? || ' seconds')
+    `,
+      )
+      .get(vehicleId, timestamp, ALARM_COOLDOWN_SECONDS);
+
+    if (recentAlarm) return null;
+
+    const alarmLevel =
+      distance > DEVIATION_THRESHOLD * 2 ? "serious" : "warning";
+
+    return {
+      vehicle_id: vehicleId,
+      alarm_type: "deviation",
+      alarm_level: alarmLevel,
+      title: `车辆偏航 - ${vehicle.plate_no}`,
+      description: `偏离规划路线 ${distance.toFixed(1)} 米`,
+      latitude: lat,
+      longitude: lng,
+      deviation_distance: distance,
+      trigger_time: timestamp,
+    };
+  }
+
+  return null;
+}
+
+function checkLateArrival(vehicleId, timestamp) {
+  const vehicle = db
+    .prepare("SELECT * FROM vehicles WHERE id = ?")
+    .get(vehicleId);
+  if (!vehicle || !vehicle.route_id) return null;
+
+  const vehicleStatus = db
+    .prepare("SELECT * FROM vehicle_status WHERE vehicle_id = ?")
+    .get(vehicleId);
+  if (!vehicleStatus || !vehicleStatus.next_stop_id) return null;
+
+  const nextStop = db
+    .prepare(
+      `
+    SELECT rs.*, s.stop_name 
+    FROM route_stops rs 
+    JOIN stops s ON rs.stop_id = s.id 
+    WHERE rs.route_id = ? AND rs.stop_id = ?
+  `,
+    )
+    .get(vehicle.route_id, vehicleStatus.next_stop_id);
+
+  if (!nextStop) return null;
+
+  const latestTraj = db
+    .prepare(
+      `
+    SELECT * FROM trajectories 
+    WHERE vehicle_id = ? 
+    ORDER BY timestamp DESC 
+    LIMIT 1
+  `,
+    )
+    .get(vehicleId);
+
+  if (!latestTraj) return null;
+
+  const distanceToStop = haversineDistance(
+    latestTraj.latitude,
+    latestTraj.longitude,
+    0,
+    0,
+  );
+
+  if (distanceToStop < 50) return null;
+
+  const tripStartTime = db
+    .prepare(
+      `
+    SELECT MIN(timestamp) as start_time 
+    FROM trajectories 
+    WHERE vehicle_id = ? 
+    AND timestamp >= date(?)
+  `,
+    )
+    .get(vehicleId, timestamp);
+
+  if (!tripStartTime || !tripStartTime.start_time) return null;
+
+  const startDate = new Date(tripStartTime.start_time).getTime();
+  const nowDate = new Date(timestamp).getTime();
+  const elapsedMinutes = (nowDate - startDate) / 60000;
+  const lateMinutes = elapsedMinutes - nextStop.scheduled_arrival_offset;
+
+  if (lateMinutes > LATE_THRESHOLD_MINUTES) {
+    const recentAlarm = db
+      .prepare(
+        `
+      SELECT id FROM alarms 
+      WHERE vehicle_id = ? AND alarm_type = 'late_arrival' AND stop_id = ? AND status = 'pending'
+    `,
+      )
+      .get(vehicleId, nextStop.stop_id);
+
+    if (recentAlarm) return null;
+
+    return {
+      vehicle_id: vehicleId,
+      alarm_type: "late_arrival",
+      alarm_level: "normal",
+      title: `车辆晚点 - ${vehicle.plate_no}`,
+      description: `预计到达 ${nextStop.stop_name} 晚点 ${lateMinutes.toFixed(1)} 分钟`,
+      stop_id: nextStop.stop_id,
+      stop_name: nextStop.stop_name,
+      late_minutes: lateMinutes,
+      trigger_time: timestamp,
+    };
+  }
+
+  return null;
+}
+
+function checkOfflineStatus() {
+  const now = new Date();
+  const thresholdTime = new Date(
+    now.getTime() - OFFLINE_THRESHOLD_SECONDS * 1000,
+  ).toISOString();
+
+  const vehicles = db
+    .prepare(
+      `
+    SELECT v.*, vs.last_update, vs.online 
+    FROM vehicles v
+    LEFT JOIN vehicle_status vs ON v.id = vs.vehicle_id
+    WHERE v.status = 'active'
+  `,
+    )
+    .all();
+
+  const newAlarms = [];
+
+  for (const vehicle of vehicles) {
+    if (!vehicle.last_update) continue;
+
+    const lastUpdate = new Date(vehicle.last_update);
+    const isOffline = lastUpdate < new Date(thresholdTime);
+
+    if (isOffline && vehicle.online) {
+      db.prepare(
+        "UPDATE vehicle_status SET online = 0 WHERE vehicle_id = ?",
+      ).run(vehicle.id);
+
+      const existingAlarm = db
+        .prepare(
+          `
+        SELECT id FROM alarms 
+        WHERE vehicle_id = ? AND alarm_type = 'vehicle_offline' AND status = 'pending'
+      `,
+        )
+        .get(vehicle.id);
+
+      if (!existingAlarm) {
+        newAlarms.push({
+          vehicle_id: vehicle.id,
+          alarm_type: "vehicle_offline",
+          alarm_level: "critical",
+          title: `车辆离线 - ${vehicle.plate_no}`,
+          description: `车辆 ${vehicle.plate_no} 已超过 ${OFFLINE_THRESHOLD_SECONDS} 秒未上报数据`,
+          trigger_time: now.toISOString(),
+        });
+      }
+    }
+  }
+
+  return newAlarms;
+}
+
+function createAlarm(alarmData) {
+  const stmt = db.prepare(`
+    INSERT INTO alarms 
+    (vehicle_id, alarm_type, alarm_level, title, description, latitude, longitude, 
+     speed, speed_limit, deviation_distance, stop_id, stop_name, late_minutes, trigger_time, status)
+    VALUES 
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+  `);
+
+  const result = stmt.run(
+    alarmData.vehicle_id,
+    alarmData.alarm_type,
+    alarmData.alarm_level || "normal",
+    alarmData.title,
+    alarmData.description || null,
+    alarmData.latitude || null,
+    alarmData.longitude || null,
+    alarmData.speed || null,
+    alarmData.speed_limit || null,
+    alarmData.deviation_distance || null,
+    alarmData.stop_id || null,
+    alarmData.stop_name || null,
+    alarmData.late_minutes || null,
+    alarmData.trigger_time,
+  );
+  const alarmId = result.lastInsertRowid;
+
+  createTicketFromAlarm(alarmId);
+
+  return alarmId;
+}
+
+function createTicketFromAlarm(alarmId) {
+  const alarm = db.prepare("SELECT * FROM alarms WHERE id = ?").get(alarmId);
+  if (!alarm) return null;
+
+  const stmt = db.prepare(`
+    INSERT INTO tickets 
+    (alarm_id, vehicle_id, alarm_type, alarm_level, title, status)
+    VALUES (?, ?, ?, ?, ?, 'open')
+  `);
+
+  const result = stmt.run(
+    alarm.id,
+    alarm.vehicle_id,
+    alarm.alarm_type,
+    alarm.alarm_level,
+    alarm.title,
+  );
+
+  const ticketId = result.lastInsertRowid;
+
+  db.prepare("UPDATE alarms SET ticket_id = ? WHERE id = ?").run(
+    ticketId,
+    alarmId,
+  );
+
+  return ticketId;
+}
+
+function processAlarmsFromTrajectory(vehicleId, trajectory) {
+  const alarms = [];
+
+  const speedingAlarm = checkSpeeding(
+    vehicleId,
+    trajectory.speed || 0,
+    trajectory.timestamp,
+  );
+  if (speedingAlarm) alarms.push(speedingAlarm);
+
+  const deviationAlarm = checkDeviation(
+    vehicleId,
+    trajectory.latitude,
+    trajectory.longitude,
+    trajectory.timestamp,
+  );
+  if (deviationAlarm) alarms.push(deviationAlarm);
+
+  const lateAlarm = checkLateArrival(vehicleId, trajectory.timestamp);
+  if (lateAlarm) alarms.push(lateAlarm);
+
+  for (const alarm of alarms) {
+    createAlarm(alarm);
+  }
+
+  return alarms;
+}
+
+function escalateOverdueTickets() {
+  const escalateThresholdMinutes = 30;
+
+  const overdueTickets = db
+    .prepare(
+      `
+    SELECT t.*, a.trigger_time 
+    FROM tickets t
+    JOIN alarms a ON t.alarm_id = a.id
+    WHERE t.status = 'open' AND t.escalated = 0
+    AND a.trigger_time < datetime('now', '-' || ? || ' minutes')
+  `,
+    )
+    .all(escalateThresholdMinutes);
+
+  for (const ticket of overdueTickets) {
+    db.prepare(
+      `
+      UPDATE tickets 
+      SET escalated = 1, alarm_level = CASE 
+        WHEN alarm_level = 'normal' THEN 'warning'
+        WHEN alarm_level = 'warning' THEN 'serious'
+        WHEN alarm_level = 'serious' THEN 'critical'
+        ELSE 'critical'
+      END
+      WHERE id = ?
+    `,
+    ).run(ticket.id);
+
+    db.prepare(
+      `
+      UPDATE alarms 
+      SET alarm_level = CASE 
+        WHEN alarm_level = 'normal' THEN 'warning'
+        WHEN alarm_level = 'warning' THEN 'serious'
+        WHEN alarm_level = 'serious' THEN 'critical'
+        ELSE 'critical'
+      END
+      WHERE id = ?
+    `,
+    ).run(ticket.alarm_id);
+  }
+
+  return overdueTickets.length;
+}
+
+module.exports = {
+  processAlarmsFromTrajectory,
+  checkOfflineStatus,
+  createAlarm,
+  escalateOverdueTickets,
+  DEVIATION_THRESHOLD,
+  LATE_THRESHOLD_MINUTES,
+  OFFLINE_THRESHOLD_SECONDS,
+};
