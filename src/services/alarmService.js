@@ -4,11 +4,14 @@ const {
   distanceToRoutePath,
   getAlarmLevelByType,
 } = require("../utils/geo");
+const fenceService = require("./fenceService");
 
 const DEVIATION_THRESHOLD = 50;
 const LATE_THRESHOLD_MINUTES = 5;
 const OFFLINE_THRESHOLD_SECONDS = 30;
 const ALARM_COOLDOWN_SECONDS = 60;
+const FENCE_ALARM_COOLDOWN_SECONDS = 300;
+const OFF_HOURS_COOLDOWN_SECONDS = 600;
 
 function checkSpeeding(vehicleId, speed, timestamp) {
   const vehicle = db
@@ -208,6 +211,91 @@ function checkLateArrival(vehicleId, timestamp) {
   return null;
 }
 
+function checkFenceBreach(vehicleId, lat, lng, timestamp) {
+  const vehicle = db
+    .prepare("SELECT * FROM vehicles WHERE id = ?")
+    .get(vehicleId);
+  if (!vehicle) return null;
+
+  const fences = vehicle.route_id
+    ? fenceService.getFencesByRoute(vehicle.route_id)
+    : fenceService.getAllEnabledFences();
+
+  const alarms = [];
+
+  for (const fence of fences) {
+    const isInside = fenceService.checkPointInFence(lat, lng, fence);
+    const prevState = fenceService.getVehicleFenceState(vehicleId, fence.id);
+    const wasInside = prevState ? prevState.is_inside === 1 : false;
+
+    fenceService.setVehicleFenceState(vehicleId, fence.id, isInside, timestamp);
+
+    if (isInside && !wasInside) {
+      const recentAlarm = db
+        .prepare(
+          `
+        SELECT id FROM alarms 
+        WHERE vehicle_id = ? AND alarm_type = 'fence_breach' AND fence_id = ?
+        AND (julianday(?) - julianday(trigger_time)) * 86400 < ?
+      `,
+        )
+        .get(vehicleId, fence.id, timestamp, FENCE_ALARM_COOLDOWN_SECONDS);
+
+      if (recentAlarm) continue;
+
+      alarms.push({
+        vehicle_id: vehicleId,
+        alarm_type: "fence_breach",
+        alarm_level: "serious",
+        title: `车辆闯入禁行区域 - ${vehicle.plate_no}`,
+        description: `车辆 ${vehicle.plate_no} 闯入禁行区域「${fence.fence_name}」`,
+        latitude: lat,
+        longitude: lng,
+        fence_id: fence.id,
+        fence_name: fence.fence_name,
+        trigger_time: timestamp,
+      });
+    }
+  }
+
+  return alarms.length > 0 ? alarms : null;
+}
+
+function checkOffHoursOperation(vehicleId, timestamp, speed) {
+  const vehicle = db
+    .prepare("SELECT * FROM vehicles WHERE id = ?")
+    .get(vehicleId);
+  if (!vehicle) return null;
+
+  if (speed === undefined || speed <= 1) return null;
+
+  const result = fenceService.isVehicleInRestrictedTime(vehicleId, timestamp);
+  if (!result.inPeriod || !result.period) return null;
+
+  const recentAlarm = db
+    .prepare(
+      `
+    SELECT id FROM alarms 
+    WHERE vehicle_id = ? AND alarm_type = 'off_hours_operation' AND time_period_id = ?
+    AND (julianday(?) - julianday(trigger_time)) * 86400 < ?
+  `,
+    )
+    .get(vehicleId, result.period.id, timestamp, OFF_HOURS_COOLDOWN_SECONDS);
+
+  if (recentAlarm) return null;
+
+  return {
+    vehicle_id: vehicleId,
+    alarm_type: "off_hours_operation",
+    alarm_level: "warning",
+    title: `车辆禁行时段运行 - ${vehicle.plate_no}`,
+    description: `车辆 ${vehicle.plate_no} 在禁行时段「${result.period.period_name}」(${result.period.start_time}-${result.period.end_time})内运行`,
+    time_period_id: result.period.id,
+    time_period_name: result.period.period_name,
+    trigger_time: timestamp,
+  };
+}
+
 function checkOfflineStatus() {
   const now = new Date();
   const thresholdTime = new Date(
@@ -267,9 +355,10 @@ function createAlarm(alarmData) {
   const stmt = db.prepare(`
     INSERT INTO alarms 
     (vehicle_id, alarm_type, alarm_level, title, description, latitude, longitude, 
-     speed, speed_limit, deviation_distance, stop_id, stop_name, late_minutes, trigger_time, status)
+     speed, speed_limit, deviation_distance, stop_id, stop_name, late_minutes,
+     fence_id, fence_name, time_period_id, time_period_name, trigger_time, status)
     VALUES 
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
   `);
 
   const result = stmt.run(
@@ -286,6 +375,10 @@ function createAlarm(alarmData) {
     alarmData.stop_id || null,
     alarmData.stop_name || null,
     alarmData.late_minutes || null,
+    alarmData.fence_id || null,
+    alarmData.fence_name || null,
+    alarmData.time_period_id || null,
+    alarmData.time_period_name || null,
     alarmData.trigger_time,
   );
   const alarmId = result.lastInsertRowid;
@@ -343,6 +436,25 @@ function processAlarmsFromTrajectory(vehicleId, trajectory) {
 
   const lateAlarm = checkLateArrival(vehicleId, trajectory.timestamp);
   if (lateAlarm) alarms.push(lateAlarm);
+
+  const fenceAlarms = checkFenceBreach(
+    vehicleId,
+    trajectory.latitude,
+    trajectory.longitude,
+    trajectory.timestamp,
+  );
+  if (fenceAlarms) {
+    for (const fa of fenceAlarms) {
+      alarms.push(fa);
+    }
+  }
+
+  const offHoursAlarm = checkOffHoursOperation(
+    vehicleId,
+    trajectory.timestamp,
+    trajectory.speed || 0,
+  );
+  if (offHoursAlarm) alarms.push(offHoursAlarm);
 
   for (const alarm of alarms) {
     createAlarm(alarm);
@@ -405,4 +517,8 @@ module.exports = {
   DEVIATION_THRESHOLD,
   LATE_THRESHOLD_MINUTES,
   OFFLINE_THRESHOLD_SECONDS,
+  FENCE_ALARM_COOLDOWN_SECONDS,
+  OFF_HOURS_COOLDOWN_SECONDS,
+  checkFenceBreach,
+  checkOffHoursOperation,
 };

@@ -17,6 +17,7 @@ const trajectoryRoutes = require("./routes/trajectories");
 const alarmRoutes = require("./routes/alarms");
 const ticketRoutes = require("./routes/tickets");
 const statsRoutes = require("./routes/stats");
+const fenceRoutes = require("./routes/fence");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -41,6 +42,7 @@ app.get("/", (req, res) => {
       alarms: "/api/alarms",
       tickets: "/api/tickets",
       stats: "/api/stats",
+      fence: "/api/fence",
     },
   });
 });
@@ -50,6 +52,7 @@ app.use("/api/trajectories", trajectoryRoutes);
 app.use("/api/alarms", alarmRoutes);
 app.use("/api/tickets", ticketRoutes);
 app.use("/api/stats", statsRoutes);
+app.use("/api/fence", fenceRoutes);
 
 app.get("/api/health", (req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
@@ -107,6 +110,7 @@ app.listen(PORT, () => {
 ║    - 告警查询:       /api/alarms                         ║
 ║    - 工单管理:       /api/tickets                        ║
 ║    - 统计分析:       /api/stats                          ║
+║    - 围栏/禁行时段:  /api/fence                          ║
 ╚══════════════════════════════════════════════════════════╝
   `);
 });

@@ -2,6 +2,7 @@ const db = require("./db/database");
 const fleetService = require("./services/fleetService");
 const trajectoryService = require("./services/trajectoryService");
 const alarmService = require("./services/alarmService");
+const fenceService = require("./services/fenceService");
 
 const hangzhouBaseLat = 30.2741;
 const hangzhouBaseLng = 120.1551;
@@ -326,6 +327,190 @@ function generateAdditionalAlarms() {
   }
 }
 
+function generateFences(route1, route2) {
+  console.log("创建电子围栏...");
+
+  const westLakeFenceCoords = [
+    {
+      latitude: hangzhouBaseLat - 1000 / 111000,
+      longitude:
+        hangzhouBaseLng +
+        1000 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+    {
+      latitude: hangzhouBaseLat - 1000 / 111000,
+      longitude:
+        hangzhouBaseLng +
+        2500 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+    {
+      latitude: hangzhouBaseLat - 2500 / 111000,
+      longitude:
+        hangzhouBaseLng +
+        2500 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+    {
+      latitude: hangzhouBaseLat - 2500 / 111000,
+      longitude:
+        hangzhouBaseLng +
+        1000 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+  ];
+
+  fenceService.createFence({
+    route_id: route1.id,
+    fence_name: "西湖景区禁行区",
+    fence_type: "forbidden",
+    coordinates: westLakeFenceCoords,
+    enabled: 1,
+    description: "西湖景区核心区域，公交车禁止进入",
+  });
+
+  const wulinFenceCoords = [
+    {
+      latitude: hangzhouBaseLat - 200 / 111000,
+      longitude:
+        hangzhouBaseLng -
+        1200 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+    {
+      latitude: hangzhouBaseLat - 200 / 111000,
+      longitude:
+        hangzhouBaseLng -
+        500 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+    {
+      latitude: hangzhouBaseLat + 500 / 111000,
+      longitude:
+        hangzhouBaseLng -
+        500 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+    {
+      latitude: hangzhouBaseLat + 500 / 111000,
+      longitude:
+        hangzhouBaseLng -
+        1200 / (111000 * Math.cos((hangzhouBaseLat * Math.PI) / 180)),
+    },
+  ];
+
+  fenceService.createFence({
+    route_id: route2.id,
+    fence_name: "武林商圈禁行区",
+    fence_type: "forbidden",
+    coordinates: wulinFenceCoords,
+    enabled: 1,
+    description: "武林商圈高峰期禁行区域",
+  });
+
+  console.log("  已创建 2 个电子围栏");
+}
+
+function generateTimePeriods(route1, route2) {
+  console.log("创建禁行时段...");
+
+  fenceService.createTimePeriod({
+    route_id: route1.id,
+    period_name: "午间休息时段",
+    start_time: "12:00",
+    end_time: "13:30",
+    days_of_week: "0,1,2,3,4,5,6",
+    enabled: 1,
+    description: "午间司机休息时间，车辆应在停车场待命",
+  });
+
+  fenceService.createTimePeriod({
+    route_id: route2.id,
+    period_name: "夜间禁行时段",
+    start_time: "22:00",
+    end_time: "05:30",
+    days_of_week: "0,1,2,3,4,5,6",
+    enabled: 1,
+    description: "夜间车辆停运时段",
+  });
+
+  fenceService.createTimePeriod({
+    route_id: route1.id,
+    period_name: "早高峰前禁行",
+    start_time: "00:00",
+    end_time: "06:00",
+    days_of_week: "0,1,2,3,4,5,6",
+    enabled: 1,
+    description: "早班发车前的禁行时段",
+  });
+
+  console.log("  已创建 3 个禁行时段");
+}
+
+function generateFenceAndTimeAlarms(today) {
+  console.log("生成围栏越界和禁行时段告警...");
+
+  const fenceBreachAlarms = [
+    { plate: "浙A·12345", fence_idx: 0, count: 2 },
+    { plate: "浙A·56789", fence_idx: 1, count: 1 },
+  ];
+
+  for (const alarmConfig of fenceBreachAlarms) {
+    const vehicle = fleetService.getVehicleByPlateNo(alarmConfig.plate);
+    if (!vehicle) continue;
+
+    const fences = fenceService.getFencesByRoute(vehicle.route_id);
+    if (!fences || !fences[alarmConfig.fence_idx]) continue;
+
+    const fence = fences[alarmConfig.fence_idx];
+
+    for (let i = 0; i < alarmConfig.count; i++) {
+      const alarmTime = new Date(
+        today.getTime() + 9 * 3600000 + i * 7200000 + 1800000,
+      );
+      alarmService.createAlarm({
+        vehicle_id: vehicle.id,
+        alarm_type: "fence_breach",
+        alarm_level: "serious",
+        title: `车辆闯入禁行区域 - ${vehicle.plate_no}`,
+        description: `车辆 ${vehicle.plate_no} 闯入禁行区域「${fence.fence_name}」`,
+        fence_id: fence.id,
+        fence_name: fence.fence_name,
+        latitude: fence.coordinates[0] ? fence.coordinates[0].latitude : 0,
+        longitude: fence.coordinates[0] ? fence.coordinates[0].longitude : 0,
+        trigger_time: alarmTime.toISOString(),
+      });
+    }
+  }
+
+  const offHoursAlarms = [
+    { plate: "浙A·34567", period_idx: 0, count: 1 },
+    { plate: "浙A·45678", period_idx: 0, count: 2 },
+  ];
+
+  for (const alarmConfig of offHoursAlarms) {
+    const vehicle = fleetService.getVehicleByPlateNo(alarmConfig.plate);
+    if (!vehicle) continue;
+
+    const periods = fenceService.getTimePeriodsByRoute(vehicle.route_id);
+    if (!periods || !periods[alarmConfig.period_idx]) continue;
+
+    const period = periods[alarmConfig.period_idx];
+
+    for (let i = 0; i < alarmConfig.count; i++) {
+      const alarmTime = new Date(
+        today.getTime() + 12 * 3600000 + i * 1800000 + 900000,
+      );
+      alarmService.createAlarm({
+        vehicle_id: vehicle.id,
+        alarm_type: "off_hours_operation",
+        alarm_level: "warning",
+        title: `车辆禁行时段运行 - ${vehicle.plate_no}`,
+        description: `车辆 ${vehicle.plate_no} 在禁行时段「${period.period_name}」(${period.start_time}-${period.end_time})内运行`,
+        time_period_id: period.id,
+        time_period_name: period.period_name,
+        trigger_time: alarmTime.toISOString(),
+      });
+    }
+  }
+
+  console.log("  已生成围栏越界和禁行时段告警");
+}
+
 function seedData() {
   console.log("开始生成模拟数据...");
 
@@ -337,6 +522,9 @@ function seedData() {
     "DELETE FROM route_path_points; DELETE FROM route_stops; DELETE FROM stops;",
   );
   db.exec("DELETE FROM vehicles; DELETE FROM routes;");
+  db.exec(
+    "DELETE FROM electronic_fences; DELETE FROM restricted_time_periods; DELETE FROM vehicle_fence_states;",
+  );
   db.pragma("foreign_keys = ON");
 
   console.log("创建线路1...");
@@ -344,6 +532,9 @@ function seedData() {
 
   console.log("创建线路2...");
   const route2Data = generateRoute2();
+
+  generateFences(route1Data.route, route2Data.route);
+  generateTimePeriods(route1Data.route, route2Data.route);
 
   console.log("创建车辆...");
   const vehicles = generateVehicles(route1Data.route, route2Data.route);
@@ -379,6 +570,7 @@ function seedData() {
 
   console.log("生成额外告警数据...");
   generateAdditionalAlarms();
+  generateFenceAndTimeAlarms(today);
 
   console.log("模拟数据生成完成！");
   console.log(`
@@ -386,8 +578,10 @@ function seedData() {
   - 线路: 2 条
   - 站点: 17 个
   - 车辆: 6 辆
+  - 电子围栏: 2 个
+  - 禁行时段: 3 个
   - 轨迹点: 约 1200+ 个
-  - 告警: 若干 (超速、偏航、晚点、离线)
+  - 告警: 若干 (超速、偏航、晚点、离线、围栏越界、禁行时段运行)
   - 工单: 与告警对应
   `);
 }

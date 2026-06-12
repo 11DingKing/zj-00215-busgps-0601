@@ -54,7 +54,8 @@ function getTicketById(ticketId) {
     .prepare(
       `
     SELECT t.*, v.plate_no, v.driver_name, a.description, a.latitude, a.longitude,
-           a.speed, a.speed_limit, a.deviation_distance, a.stop_name, a.late_minutes
+           a.speed, a.speed_limit, a.deviation_distance, a.stop_name, a.late_minutes,
+           a.fence_id, a.fence_name, a.time_period_id, a.time_period_name
     FROM tickets t
     JOIN vehicles v ON t.vehicle_id = v.id
     JOIN alarms a ON t.alarm_id = a.id

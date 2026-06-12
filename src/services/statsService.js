@@ -16,6 +16,8 @@ function getDailyAlarmStats(date) {
       SUM(CASE WHEN a.alarm_type = 'deviation' THEN 1 ELSE 0 END) as deviation_count,
       SUM(CASE WHEN a.alarm_type = 'late_arrival' THEN 1 ELSE 0 END) as late_count,
       SUM(CASE WHEN a.alarm_type = 'camera_offline' THEN 1 ELSE 0 END) as camera_offline_count,
+      SUM(CASE WHEN a.alarm_type = 'fence_breach' THEN 1 ELSE 0 END) as fence_breach_count,
+      SUM(CASE WHEN a.alarm_type = 'off_hours_operation' THEN 1 ELSE 0 END) as off_hours_count,
       SUM(CASE WHEN a.alarm_level = 'critical' THEN 1 ELSE 0 END) as critical_count,
       SUM(CASE WHEN a.alarm_level = 'serious' THEN 1 ELSE 0 END) as serious_count,
       SUM(CASE WHEN a.alarm_level = 'warning' THEN 1 ELSE 0 END) as warning_count,
@@ -61,6 +63,8 @@ function getRouteAlarmStats(date) {
       SUM(CASE WHEN a.alarm_type = 'speeding' THEN 1 ELSE 0 END) as speeding_count,
       SUM(CASE WHEN a.alarm_type = 'deviation' THEN 1 ELSE 0 END) as deviation_count,
       SUM(CASE WHEN a.alarm_type = 'late_arrival' THEN 1 ELSE 0 END) as late_count,
+      SUM(CASE WHEN a.alarm_type = 'fence_breach' THEN 1 ELSE 0 END) as fence_breach_count,
+      SUM(CASE WHEN a.alarm_type = 'off_hours_operation' THEN 1 ELSE 0 END) as off_hours_count,
       SUM(CASE WHEN a.alarm_level = 'critical' THEN 1 ELSE 0 END) as critical_count,
       SUM(CASE WHEN a.alarm_level = 'serious' THEN 1 ELSE 0 END) as serious_count,
       MAX(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE 0 END) as max_deviation_distance,
@@ -222,6 +226,8 @@ function getProblemVehicles(date) {
       COUNT(a.id) as total_alarms,
       SUM(CASE WHEN a.alarm_type = 'speeding' THEN 1 ELSE 0 END) as speeding_count,
       SUM(CASE WHEN a.alarm_type = 'deviation' THEN 1 ELSE 0 END) as deviation_count,
+      SUM(CASE WHEN a.alarm_type = 'fence_breach' THEN 1 ELSE 0 END) as fence_breach_count,
+      SUM(CASE WHEN a.alarm_type = 'off_hours_operation' THEN 1 ELSE 0 END) as off_hours_count,
       MAX(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE 0 END) as max_deviation_distance,
       AVG(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE NULL END) as avg_deviation_distance,
       SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'critical' THEN 1 ELSE 0 END) as deviation_critical_count,
@@ -269,6 +275,16 @@ function getProblemVehicles(date) {
         : 0,
     }));
 
+  const fenceBreachRank = vehicles
+    .filter((v) => v.fence_breach_count > 0)
+    .sort((a, b) => b.fence_breach_count - a.fence_breach_count)
+    .slice(0, 5);
+
+  const offHoursRank = vehicles
+    .filter((v) => v.off_hours_count > 0)
+    .sort((a, b) => b.off_hours_count - a.off_hours_count)
+    .slice(0, 5);
+
   const formattedVehicles = vehicles.map((v) => ({
     ...v,
     max_deviation_distance: v.max_deviation_distance
@@ -283,6 +299,8 @@ function getProblemVehicles(date) {
     total_problem_vehicles: vehicles.length,
     speeding_rank: speedingRank,
     deviation_rank: deviationRank,
+    fence_breach_rank: fenceBreachRank,
+    off_hours_rank: offHoursRank,
     all_problem_vehicles: formattedVehicles,
   };
 }

@@ -96,6 +96,10 @@ function initDb() {
       stop_id INTEGER,
       stop_name TEXT,
       late_minutes REAL,
+      fence_id INTEGER,
+      fence_name TEXT,
+      time_period_id INTEGER,
+      time_period_name TEXT,
       trigger_time DATETIME NOT NULL,
       status TEXT DEFAULT 'pending',
       ticket_id INTEGER,
@@ -143,7 +147,59 @@ function initDb() {
       last_stop_id INTEGER,
       FOREIGN KEY (vehicle_id) REFERENCES vehicles(id)
     );
+
+    CREATE TABLE IF NOT EXISTS electronic_fences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      route_id INTEGER,
+      fence_name TEXT NOT NULL,
+      fence_type TEXT NOT NULL DEFAULT 'forbidden',
+      coordinates TEXT NOT NULL,
+      radius REAL,
+      enabled INTEGER DEFAULT 1,
+      description TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (route_id) REFERENCES routes(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS restricted_time_periods (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      route_id INTEGER,
+      period_name TEXT NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      days_of_week TEXT DEFAULT '0,1,2,3,4,5,6',
+      enabled INTEGER DEFAULT 1,
+      description TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (route_id) REFERENCES routes(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS vehicle_fence_states (
+      vehicle_id INTEGER,
+      fence_id INTEGER,
+      is_inside INTEGER DEFAULT 0,
+      last_checked DATETIME,
+      PRIMARY KEY (vehicle_id, fence_id),
+      FOREIGN KEY (vehicle_id) REFERENCES vehicles(id),
+      FOREIGN KEY (fence_id) REFERENCES electronic_fences(id)
+    );
   `);
+
+  const cols = db.pragma("table_info(alarms)");
+  const colNames = cols.map((c) => c.name);
+
+  if (!colNames.includes("fence_id")) {
+    db.exec("ALTER TABLE alarms ADD COLUMN fence_id INTEGER");
+  }
+  if (!colNames.includes("fence_name")) {
+    db.exec("ALTER TABLE alarms ADD COLUMN fence_name TEXT");
+  }
+  if (!colNames.includes("time_period_id")) {
+    db.exec("ALTER TABLE alarms ADD COLUMN time_period_id INTEGER");
+  }
+  if (!colNames.includes("time_period_name")) {
+    db.exec("ALTER TABLE alarms ADD COLUMN time_period_name TEXT");
+  }
 }
 
 initDb();

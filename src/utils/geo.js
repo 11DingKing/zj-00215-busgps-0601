@@ -79,8 +79,63 @@ function getAlarmLevelByType(alarmType) {
     camera_offline: "serious",
     gps_offline: "serious",
     vehicle_offline: "critical",
+    fence_breach: "serious",
+    off_hours_operation: "warning",
   };
   return levels[alarmType] || "normal";
+}
+
+function isPointInPolygon(lat, lng, polygon) {
+  if (!polygon || polygon.length < 3) return false;
+
+  let inside = false;
+  const n = polygon.length;
+
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = polygon[i].latitude;
+    const yi = polygon[i].longitude;
+    const xj = polygon[j].latitude;
+    const yj = polygon[j].longitude;
+
+    if (
+      yi > lng !== yj > lng &&
+      lat < ((xj - xi) * (lng - yi)) / (yj - yi) + xi
+    ) {
+      inside = !inside;
+    }
+  }
+
+  return inside;
+}
+
+function isPointInCircle(lat, lng, centerLat, centerLng, radiusMeters) {
+  const distance = haversineDistance(lat, lng, centerLat, centerLng);
+  return distance <= radiusMeters;
+}
+
+function isTimeInPeriod(currentTime, startTime, endTime, daysOfWeek) {
+  const now = new Date(currentTime);
+  const dayOfWeek = now.getDay();
+
+  if (daysOfWeek) {
+    const days = daysOfWeek.split(",").map((d) => parseInt(d.trim()));
+    if (!days.includes(dayOfWeek)) {
+      return false;
+    }
+  }
+
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  const [startHour, startMin] = startTime.split(":").map(Number);
+  const [endHour, endMin] = endTime.split(":").map(Number);
+  const startMinutes = startHour * 60 + startMin;
+  const endMinutes = endHour * 60 + endMin;
+
+  if (startMinutes <= endMinutes) {
+    return nowMinutes >= startMinutes && nowMinutes <= endMinutes;
+  } else {
+    return nowMinutes >= startMinutes || nowMinutes <= endMinutes;
+  }
 }
 
 module.exports = {
@@ -88,4 +143,7 @@ module.exports = {
   pointToLineDistance,
   distanceToRoutePath,
   getAlarmLevelByType,
+  isPointInPolygon,
+  isPointInCircle,
+  isTimeInPeriod,
 };
