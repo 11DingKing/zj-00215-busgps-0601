@@ -25,22 +25,20 @@ function pointToLineDistance(px, py, x1, y1, x2, y2) {
 
   if (lenSq !== 0) param = dot / lenSq;
 
-  let xx, yy;
+  let nearestLat, nearestLng;
 
   if (param < 0) {
-    xx = x1;
-    yy = y1;
+    nearestLat = x1;
+    nearestLng = y1;
   } else if (param > 1) {
-    xx = x2;
-    yy = y2;
+    nearestLat = x2;
+    nearestLng = y2;
   } else {
-    xx = x1 + param * C;
-    yy = y1 + param * D;
+    nearestLat = x1 + param * C;
+    nearestLng = y1 + param * D;
   }
 
-  const dx = px - xx;
-  const dy = py - yy;
-  return Math.sqrt(dx * dx + dy * dy);
+  return haversineDistance(px, py, nearestLat, nearestLng);
 }
 
 function distanceToRoutePath(lat, lng, pathPoints) {

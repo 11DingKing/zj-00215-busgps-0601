@@ -18,7 +18,12 @@ function getDailyAlarmStats(date) {
       SUM(CASE WHEN a.alarm_type = 'camera_offline' THEN 1 ELSE 0 END) as camera_offline_count,
       SUM(CASE WHEN a.alarm_level = 'critical' THEN 1 ELSE 0 END) as critical_count,
       SUM(CASE WHEN a.alarm_level = 'serious' THEN 1 ELSE 0 END) as serious_count,
-      SUM(CASE WHEN a.alarm_level = 'warning' THEN 1 ELSE 0 END) as warning_count
+      SUM(CASE WHEN a.alarm_level = 'warning' THEN 1 ELSE 0 END) as warning_count,
+      MAX(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE 0 END) as max_deviation_distance,
+      AVG(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE NULL END) as avg_deviation_distance,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'critical' THEN 1 ELSE 0 END) as deviation_critical_count,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'serious' THEN 1 ELSE 0 END) as deviation_serious_count,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'warning' THEN 1 ELSE 0 END) as deviation_warning_count
     FROM vehicles v
     LEFT JOIN alarms a ON v.id = a.vehicle_id 
       AND date(a.trigger_time) = date(?)
@@ -30,7 +35,15 @@ function getDailyAlarmStats(date) {
     )
     .all(targetDate);
 
-  return vehicleStats;
+  return vehicleStats.map((s) => ({
+    ...s,
+    max_deviation_distance: s.max_deviation_distance
+      ? parseFloat(s.max_deviation_distance.toFixed(1))
+      : 0,
+    avg_deviation_distance: s.avg_deviation_distance
+      ? parseFloat(s.avg_deviation_distance.toFixed(1))
+      : 0,
+  }));
 }
 
 function getRouteAlarmStats(date) {
@@ -49,7 +62,11 @@ function getRouteAlarmStats(date) {
       SUM(CASE WHEN a.alarm_type = 'deviation' THEN 1 ELSE 0 END) as deviation_count,
       SUM(CASE WHEN a.alarm_type = 'late_arrival' THEN 1 ELSE 0 END) as late_count,
       SUM(CASE WHEN a.alarm_level = 'critical' THEN 1 ELSE 0 END) as critical_count,
-      SUM(CASE WHEN a.alarm_level = 'serious' THEN 1 ELSE 0 END) as serious_count
+      SUM(CASE WHEN a.alarm_level = 'serious' THEN 1 ELSE 0 END) as serious_count,
+      MAX(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE 0 END) as max_deviation_distance,
+      AVG(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE NULL END) as avg_deviation_distance,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'critical' THEN 1 ELSE 0 END) as deviation_critical_count,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'serious' THEN 1 ELSE 0 END) as deviation_serious_count
     FROM routes r
     LEFT JOIN vehicles v ON r.id = v.route_id AND v.status = 'active'
     LEFT JOIN alarms a ON v.id = a.vehicle_id 
@@ -60,7 +77,15 @@ function getRouteAlarmStats(date) {
     )
     .all(targetDate);
 
-  return routeStats;
+  return routeStats.map((s) => ({
+    ...s,
+    max_deviation_distance: s.max_deviation_distance
+      ? parseFloat(s.max_deviation_distance.toFixed(1))
+      : 0,
+    avg_deviation_distance: s.avg_deviation_distance
+      ? parseFloat(s.avg_deviation_distance.toFixed(1))
+      : 0,
+  }));
 }
 
 function getAverageSpeed(vehicleId, date) {
@@ -193,9 +218,14 @@ function getProblemVehicles(date) {
       v.id as vehicle_id,
       v.plate_no,
       r.route_name,
+      r.id as route_id,
       COUNT(a.id) as total_alarms,
       SUM(CASE WHEN a.alarm_type = 'speeding' THEN 1 ELSE 0 END) as speeding_count,
-      SUM(CASE WHEN a.alarm_type = 'deviation' THEN 1 ELSE 0 END) as deviation_count
+      SUM(CASE WHEN a.alarm_type = 'deviation' THEN 1 ELSE 0 END) as deviation_count,
+      MAX(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE 0 END) as max_deviation_distance,
+      AVG(CASE WHEN a.alarm_type = 'deviation' THEN a.deviation_distance ELSE NULL END) as avg_deviation_distance,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'critical' THEN 1 ELSE 0 END) as deviation_critical_count,
+      SUM(CASE WHEN a.alarm_type = 'deviation' AND a.alarm_level = 'serious' THEN 1 ELSE 0 END) as deviation_serious_count
     FROM vehicles v
     LEFT JOIN alarms a ON v.id = a.vehicle_id 
       AND date(a.trigger_time) = date(?)
@@ -216,14 +246,44 @@ function getProblemVehicles(date) {
 
   const deviationRank = vehicles
     .filter((v) => v.deviation_count > 0)
-    .sort((a, b) => b.deviation_count - a.deviation_count)
-    .slice(0, 5);
+    .sort((a, b) => {
+      if (b.deviation_critical_count !== a.deviation_critical_count) {
+        return b.deviation_critical_count - a.deviation_critical_count;
+      }
+      if (b.deviation_serious_count !== a.deviation_serious_count) {
+        return b.deviation_serious_count - a.deviation_serious_count;
+      }
+      if (b.max_deviation_distance !== a.max_deviation_distance) {
+        return b.max_deviation_distance - a.max_deviation_distance;
+      }
+      return b.deviation_count - a.deviation_count;
+    })
+    .slice(0, 5)
+    .map((v) => ({
+      ...v,
+      max_deviation_distance: v.max_deviation_distance
+        ? parseFloat(v.max_deviation_distance.toFixed(1))
+        : 0,
+      avg_deviation_distance: v.avg_deviation_distance
+        ? parseFloat(v.avg_deviation_distance.toFixed(1))
+        : 0,
+    }));
+
+  const formattedVehicles = vehicles.map((v) => ({
+    ...v,
+    max_deviation_distance: v.max_deviation_distance
+      ? parseFloat(v.max_deviation_distance.toFixed(1))
+      : 0,
+    avg_deviation_distance: v.avg_deviation_distance
+      ? parseFloat(v.avg_deviation_distance.toFixed(1))
+      : 0,
+  }));
 
   return {
     total_problem_vehicles: vehicles.length,
     speeding_rank: speedingRank,
     deviation_rank: deviationRank,
-    all_problem_vehicles: vehicles,
+    all_problem_vehicles: formattedVehicles,
   };
 }
 

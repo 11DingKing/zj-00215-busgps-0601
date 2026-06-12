@@ -26,8 +26,8 @@ function checkSpeeding(vehicleId, speed, timestamp) {
       .prepare(
         `
       SELECT id FROM alarms 
-      WHERE vehicle_id = ? AND alarm_type = 'speeding' AND status = 'pending'
-      AND trigger_time > datetime(?, '-' || ? || ' seconds')
+      WHERE vehicle_id = ? AND alarm_type = 'speeding'
+      AND (julianday(?) - julianday(trigger_time)) * 86400 < ?
     `,
       )
       .get(vehicleId, timestamp, ALARM_COOLDOWN_SECONDS);
@@ -77,23 +77,35 @@ function checkDeviation(vehicleId, lat, lng, timestamp) {
       .prepare(
         `
       SELECT id FROM alarms 
-      WHERE vehicle_id = ? AND alarm_type = 'deviation' AND status = 'pending'
-      AND trigger_time > datetime(?, '-' || ? || ' seconds')
+      WHERE vehicle_id = ? AND alarm_type = 'deviation'
+      AND (julianday(?) - julianday(trigger_time)) * 86400 < ?
     `,
       )
       .get(vehicleId, timestamp, ALARM_COOLDOWN_SECONDS);
 
     if (recentAlarm) return null;
 
-    const alarmLevel =
-      distance > DEVIATION_THRESHOLD * 2 ? "serious" : "warning";
+    let alarmLevel;
+    if (distance > DEVIATION_THRESHOLD * 4) {
+      alarmLevel = "critical";
+    } else if (distance > DEVIATION_THRESHOLD * 2) {
+      alarmLevel = "serious";
+    } else {
+      alarmLevel = "warning";
+    }
+
+    const levelDesc = {
+      warning: "轻度偏航",
+      serious: "中度偏航",
+      critical: "严重偏航",
+    };
 
     return {
       vehicle_id: vehicleId,
       alarm_type: "deviation",
       alarm_level: alarmLevel,
-      title: `车辆偏航 - ${vehicle.plate_no}`,
-      description: `偏离规划路线 ${distance.toFixed(1)} 米`,
+      title: `车辆${levelDesc[alarmLevel]} - ${vehicle.plate_no}`,
+      description: `偏离规划路线 ${distance.toFixed(1)} 米，阈值 ${DEVIATION_THRESHOLD} 米`,
       latitude: lat,
       longitude: lng,
       deviation_distance: distance,
@@ -118,7 +130,7 @@ function checkLateArrival(vehicleId, timestamp) {
   const nextStop = db
     .prepare(
       `
-    SELECT rs.*, s.stop_name 
+    SELECT rs.*, s.stop_name, s.latitude, s.longitude
     FROM route_stops rs 
     JOIN stops s ON rs.stop_id = s.id 
     WHERE rs.route_id = ? AND rs.stop_id = ?
@@ -144,8 +156,8 @@ function checkLateArrival(vehicleId, timestamp) {
   const distanceToStop = haversineDistance(
     latestTraj.latitude,
     latestTraj.longitude,
-    0,
-    0,
+    nextStop.latitude,
+    nextStop.longitude,
   );
 
   if (distanceToStop < 50) return null;
@@ -349,7 +361,7 @@ function escalateOverdueTickets() {
     FROM tickets t
     JOIN alarms a ON t.alarm_id = a.id
     WHERE t.status = 'open' AND t.escalated = 0
-    AND a.trigger_time < datetime('now', '-' || ? || ' minutes')
+    AND (julianday('now') - julianday(a.trigger_time)) * 1440 > ?
   `,
     )
     .all(escalateThresholdMinutes);
