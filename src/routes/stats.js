@@ -103,4 +103,28 @@ router.get("/problem-vehicles", (req, res) => {
   }
 });
 
+router.get("/duty/staff", (req, res) => {
+  try {
+    const { startDate, endDate } = req.query;
+    const stats = statsService.getDutyStaffStats(startDate, endDate);
+    res.json(stats);
+  } catch (error) {
+    console.error("获取值班人员统计失败:", error);
+    res.status(500).json({ error: "查询失败", message: error.message });
+  }
+});
+
+router.get("/duty/monthly", (req, res) => {
+  try {
+    const { year, month } = req.query;
+    const y = year ? parseInt(year) : undefined;
+    const m = month ? parseInt(month) : undefined;
+    const stats = statsService.getDutyMonthlyStats(y, m);
+    res.json(stats);
+  } catch (error) {
+    console.error("获取月度值班统计失败:", error);
+    res.status(500).json({ error: "查询失败", message: error.message });
+  }
+});
+
 module.exports = router;

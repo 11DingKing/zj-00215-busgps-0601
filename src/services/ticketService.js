@@ -1,13 +1,28 @@
 const db = require("../db/database");
+const dutyService = require("./dutyService");
 
 function getTickets(options = {}) {
-  const { status, vehicleId, alarmType, page = 1, pageSize = 20 } = options;
+  const {
+    status,
+    vehicleId,
+    alarmType,
+    assignedStaffId,
+    dutyLevel,
+    escalated,
+    page = 1,
+    pageSize = 20,
+  } = options;
 
   let countQuery = "SELECT COUNT(*) as total FROM tickets WHERE 1=1";
   let dataQuery = `
-    SELECT t.*, v.plate_no 
+    SELECT t.*, v.plate_no,
+           dst.staff_name as assigned_staff_name,
+           dst.phone as assigned_staff_phone,
+           fst.staff_name as first_assigned_staff_name
     FROM tickets t
     JOIN vehicles v ON t.vehicle_id = v.id
+    LEFT JOIN duty_staff dst ON t.assigned_staff_id = dst.id
+    LEFT JOIN duty_staff fst ON t.first_assigned_staff_id = fst.id
     WHERE 1=1
   `;
   const params = [];
@@ -34,6 +49,29 @@ function getTickets(options = {}) {
     countParams.push(alarmType);
   }
 
+  if (assignedStaffId) {
+    dataQuery +=
+      " AND (t.assigned_staff_id = ? OR t.first_assigned_staff_id = ?)";
+    countQuery += " AND (assigned_staff_id = ? OR first_assigned_staff_id = ?)";
+    params.push(assignedStaffId, assignedStaffId);
+    countParams.push(assignedStaffId, assignedStaffId);
+  }
+
+  if (dutyLevel !== undefined) {
+    dataQuery += " AND t.duty_level = ?";
+    countQuery += " AND duty_level = ?";
+    params.push(dutyLevel);
+    countParams.push(dutyLevel);
+  }
+
+  if (escalated !== undefined) {
+    dataQuery += " AND t.escalated = ?";
+    countQuery += " AND escalated = ?";
+    const escVal = escalated ? 1 : 0;
+    params.push(escVal);
+    countParams.push(escVal);
+  }
+
   dataQuery += " ORDER BY t.created_at DESC LIMIT ? OFFSET ?";
   params.push(pageSize, (page - 1) * pageSize);
 
@@ -53,16 +91,28 @@ function getTicketById(ticketId) {
   const ticket = db
     .prepare(
       `
-    SELECT t.*, v.plate_no, v.driver_name, a.description, a.latitude, a.longitude,
+    SELECT t.*, v.plate_no, v.driver_name, v.driver_phone,
+           a.description, a.latitude, a.longitude,
            a.speed, a.speed_limit, a.deviation_distance, a.stop_name, a.late_minutes,
-           a.fence_id, a.fence_name, a.time_period_id, a.time_period_name
+           a.fence_id, a.fence_name, a.time_period_id, a.time_period_name,
+           a.trigger_time,
+           dst.staff_name as assigned_staff_name,
+           dst.phone as assigned_staff_phone,
+           dst.email as assigned_staff_email,
+           fst.staff_name as first_assigned_staff_name
     FROM tickets t
     JOIN vehicles v ON t.vehicle_id = v.id
     JOIN alarms a ON t.alarm_id = a.id
+    LEFT JOIN duty_staff dst ON t.assigned_staff_id = dst.id
+    LEFT JOIN duty_staff fst ON t.first_assigned_staff_id = fst.id
     WHERE t.id = ?
   `,
     )
     .get(ticketId);
+
+  if (ticket) {
+    ticket.escalation_history = dutyService.getEscalationHistory(ticketId);
+  }
 
   return ticket;
 }

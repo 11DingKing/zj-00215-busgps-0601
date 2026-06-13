@@ -3,6 +3,15 @@ const fleetService = require("./services/fleetService");
 const trajectoryService = require("./services/trajectoryService");
 const alarmService = require("./services/alarmService");
 const fenceService = require("./services/fenceService");
+const dutyService = require("./services/dutyService");
+
+function safeDelete(tableName) {
+  try {
+    db.exec(`DELETE FROM ${tableName}`);
+  } catch (e) {
+    // 表不存在时忽略错误
+  }
+}
 
 const hangzhouBaseLat = 30.2741;
 const hangzhouBaseLng = 120.1551;
@@ -511,20 +520,206 @@ function generateFenceAndTimeAlarms(today) {
   console.log("  已生成围栏越界和禁行时段告警");
 }
 
+function generateDutyData(today) {
+  console.log("生成值班人员数据...");
+
+  const staffData = [
+    {
+      name: "王调度",
+      phone: "13900000001",
+      email: "wang@bus.com",
+      role: "dispatcher",
+    },
+    {
+      name: "李调度",
+      phone: "13900000002",
+      email: "li@bus.com",
+      role: "dispatcher",
+    },
+    {
+      name: "张组长",
+      phone: "13900000003",
+      email: "zhang@bus.com",
+      role: "supervisor",
+    },
+    {
+      name: "刘组长",
+      phone: "13900000004",
+      email: "liu@bus.com",
+      role: "supervisor",
+    },
+    {
+      name: "陈主管",
+      phone: "13900000005",
+      email: "chen@bus.com",
+      role: "manager",
+    },
+    {
+      name: "赵总监",
+      phone: "13900000006",
+      email: "zhao@bus.com",
+      role: "director",
+    },
+  ];
+
+  const staff = [];
+  for (const s of staffData) {
+    staff.push(
+      dutyService.createStaff({
+        staff_name: s.name,
+        phone: s.phone,
+        email: s.email,
+        role: s.role,
+        status: 1,
+      }),
+    );
+  }
+  console.log(`  已创建 ${staff.length} 名值班人员`);
+
+  console.log("生成值班升级链配置...");
+  const chains = [
+    { name: "标准升级链-1到2", from: 1, to: 2, timeout: 30, priority: 1 },
+    { name: "标准升级链-2到3", from: 2, to: 3, timeout: 20, priority: 1 },
+    { name: "标准升级链-3到4", from: 3, to: 4, timeout: 15, priority: 1 },
+    { name: "快速升级-紧急", from: 1, to: 3, timeout: 10, priority: 2 },
+  ];
+  for (const c of chains) {
+    dutyService.createEscalationChain({
+      chain_name: c.name,
+      from_level: c.from,
+      to_level: c.to,
+      timeout_minutes: c.timeout,
+      priority: c.priority,
+    });
+  }
+  console.log(`  已创建 ${chains.length} 条升级链规则`);
+
+  console.log("生成今日值班排班...");
+  const todayStr = today.toISOString().split("T")[0];
+
+  const schedules = [
+    {
+      staff_idx: 0,
+      level: 1,
+      start: "06:00",
+      end: "14:00",
+      types: ["speeding", "deviation", "late_arrival", "off_hours_operation"],
+      levels: ["normal", "warning"],
+    },
+    {
+      staff_idx: 1,
+      level: 1,
+      start: "14:00",
+      end: "22:00",
+      types: ["speeding", "deviation", "late_arrival", "off_hours_operation"],
+      levels: ["normal", "warning"],
+    },
+    {
+      staff_idx: 0,
+      level: 1,
+      start: "22:00",
+      end: "06:00",
+      types: ["speeding", "deviation", "late_arrival", "off_hours_operation"],
+      levels: ["normal", "warning"],
+    },
+    {
+      staff_idx: 2,
+      level: 2,
+      start: "06:00",
+      end: "18:00",
+      types: ["speeding", "deviation", "fence_breach", "vehicle_offline"],
+      levels: ["warning", "serious"],
+    },
+    {
+      staff_idx: 3,
+      level: 2,
+      start: "18:00",
+      end: "06:00",
+      types: ["speeding", "deviation", "fence_breach", "vehicle_offline"],
+      levels: ["warning", "serious"],
+    },
+    {
+      staff_idx: 4,
+      level: 3,
+      start: "08:00",
+      end: "20:00",
+      types: ["vehicle_offline", "fence_breach", "deviation"],
+      levels: ["serious", "critical"],
+    },
+    {
+      staff_idx: 3,
+      level: 3,
+      start: "20:00",
+      end: "08:00",
+      types: ["vehicle_offline", "fence_breach", "deviation"],
+      levels: ["serious", "critical"],
+    },
+    {
+      staff_idx: 5,
+      level: 4,
+      start: "00:00",
+      end: "23:59",
+      types: ["vehicle_offline", "fence_breach"],
+      levels: ["critical"],
+    },
+  ];
+
+  for (const sched of schedules) {
+    dutyService.createSchedule({
+      staff_id: staff[sched.staff_idx].id,
+      duty_date: todayStr,
+      start_time: sched.start,
+      end_time: sched.end,
+      duty_level: sched.level,
+      alarm_types: sched.types,
+      alarm_levels: sched.levels,
+      notes: `等级${sched.level}值班 - ${sched.start} ~ ${sched.end}`,
+    });
+  }
+
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayStr = yesterday.toISOString().split("T")[0];
+  for (let i = 0; i < 4; i++) {
+    dutyService.createSchedule({
+      staff_id: staff[i % 2].id,
+      duty_date: yesterdayStr,
+      start_time: i < 2 ? "06:00" : "14:00",
+      end_time: i < 2 ? "14:00" : "22:00",
+      duty_level: 1,
+      alarm_types: [
+        "speeding",
+        "deviation",
+        "late_arrival",
+        "off_hours_operation",
+      ],
+      alarm_levels: ["normal", "warning"],
+      notes: `昨日1级值班`,
+    });
+  }
+  console.log(`  已创建 ${schedules.length + 4} 条值班排班记录`);
+}
+
 function seedData() {
   console.log("开始生成模拟数据...");
 
   db.pragma("foreign_keys = OFF");
-  db.exec(
-    "DELETE FROM trajectories; DELETE FROM alarms; DELETE FROM tickets; DELETE FROM vehicle_status;",
-  );
-  db.exec(
-    "DELETE FROM route_path_points; DELETE FROM route_stops; DELETE FROM stops;",
-  );
-  db.exec("DELETE FROM vehicles; DELETE FROM routes;");
-  db.exec(
-    "DELETE FROM electronic_fences; DELETE FROM restricted_time_periods; DELETE FROM vehicle_fence_states;",
-  );
+  safeDelete("trajectories");
+  safeDelete("alarms");
+  safeDelete("tickets");
+  safeDelete("vehicle_status");
+  safeDelete("route_path_points");
+  safeDelete("route_stops");
+  safeDelete("stops");
+  safeDelete("vehicles");
+  safeDelete("routes");
+  safeDelete("electronic_fences");
+  safeDelete("restricted_time_periods");
+  safeDelete("vehicle_fence_states");
+  safeDelete("ticket_escalation_history");
+  safeDelete("duty_schedule");
+  safeDelete("duty_escalation_chain");
+  safeDelete("duty_staff");
   db.pragma("foreign_keys = ON");
 
   console.log("创建线路1...");
@@ -541,6 +736,8 @@ function seedData() {
 
   console.log("生成轨迹数据...");
   const today = new Date();
+
+  generateDutyData(today);
 
   const vehicleConfigs = [
     { idx: 0, speeding: false, deviation: false },
@@ -580,9 +777,12 @@ function seedData() {
   - 车辆: 6 辆
   - 电子围栏: 2 个
   - 禁行时段: 3 个
+  - 值班人员: 6 名
+  - 值班升级链: 4 条
+  - 值班排班: 约 12 条
   - 轨迹点: 约 1200+ 个
   - 告警: 若干 (超速、偏航、晚点、离线、围栏越界、禁行时段运行)
-  - 工单: 与告警对应
+  - 工单: 与告警对应(已自动派单给当班人员)
   `);
 }
 

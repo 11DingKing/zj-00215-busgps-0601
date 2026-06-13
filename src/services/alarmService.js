@@ -5,6 +5,7 @@ const {
   getAlarmLevelByType,
 } = require("../utils/geo");
 const fenceService = require("./fenceService");
+const dutyService = require("./dutyService");
 
 const DEVIATION_THRESHOLD = 50;
 const LATE_THRESHOLD_MINUTES = 5;
@@ -392,11 +393,24 @@ function createTicketFromAlarm(alarmId) {
   const alarm = db.prepare("SELECT * FROM alarms WHERE id = ?").get(alarmId);
   if (!alarm) return null;
 
+  const onDuty = dutyService.findOnDutyStaff(
+    alarm.trigger_time,
+    alarm.alarm_type,
+    alarm.alarm_level,
+  );
+
   const stmt = db.prepare(`
     INSERT INTO tickets 
-    (alarm_id, vehicle_id, alarm_type, alarm_level, title, status)
-    VALUES (?, ?, ?, ?, ?, 'open')
+    (alarm_id, vehicle_id, alarm_type, alarm_level, title, status,
+     assigned_staff_id, handler_name, assigned_at, duty_level,
+     first_assigned_staff_id, last_escalated_at)
+    VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, NULL)
   `);
+
+  const staffId = onDuty ? onDuty.staff_id : null;
+  const handlerName = onDuty ? onDuty.staff_name : null;
+  const dutyLevel = onDuty ? onDuty.duty_level : 1;
+  const now = new Date().toISOString();
 
   const result = stmt.run(
     alarm.id,
@@ -404,6 +418,11 @@ function createTicketFromAlarm(alarmId) {
     alarm.alarm_type,
     alarm.alarm_level,
     alarm.title,
+    staffId,
+    handlerName,
+    now,
+    dutyLevel,
+    staffId,
   );
 
   const ticketId = result.lastInsertRowid;
@@ -412,6 +431,17 @@ function createTicketFromAlarm(alarmId) {
     ticketId,
     alarmId,
   );
+
+  if (onDuty) {
+    dutyService.recordEscalation(
+      ticketId,
+      null,
+      onDuty.staff_id,
+      null,
+      onDuty.duty_level,
+      "自动派单：匹配到当班人员",
+    );
+  }
 
   return ticketId;
 }
@@ -464,49 +494,138 @@ function processAlarmsFromTrajectory(vehicleId, trajectory) {
 }
 
 function escalateOverdueTickets() {
-  const escalateThresholdMinutes = 30;
+  const now = new Date();
+  const nowStr = now.toISOString();
 
-  const overdueTickets = db
+  const openTickets = db
     .prepare(
       `
-    SELECT t.*, a.trigger_time 
+    SELECT t.*, a.trigger_time, a.alarm_level
     FROM tickets t
     JOIN alarms a ON t.alarm_id = a.id
-    WHERE t.status = 'open' AND t.escalated = 0
-    AND (julianday('now') - julianday(a.trigger_time)) * 1440 > ?
+    WHERE t.status IN ('open', 'processing')
   `,
     )
-    .all(escalateThresholdMinutes);
+    .all();
 
-  for (const ticket of overdueTickets) {
-    db.prepare(
-      `
-      UPDATE tickets 
-      SET escalated = 1, alarm_level = CASE 
-        WHEN alarm_level = 'normal' THEN 'warning'
-        WHEN alarm_level = 'warning' THEN 'serious'
-        WHEN alarm_level = 'serious' THEN 'critical'
-        ELSE 'critical'
-      END
-      WHERE id = ?
-    `,
-    ).run(ticket.id);
+  let escalatedCount = 0;
 
-    db.prepare(
-      `
-      UPDATE alarms 
-      SET alarm_level = CASE 
-        WHEN alarm_level = 'normal' THEN 'warning'
-        WHEN alarm_level = 'warning' THEN 'serious'
-        WHEN alarm_level = 'serious' THEN 'critical'
-        ELSE 'critical'
-      END
-      WHERE id = ?
-    `,
-    ).run(ticket.alarm_id);
+  for (const ticket of openTickets) {
+    const baseTime =
+      ticket.last_escalated_at || ticket.assigned_at || ticket.trigger_time;
+    if (!baseTime) continue;
+
+    const currentLevel = ticket.duty_level || 1;
+    const timeoutMinutes = dutyService.getEscalationTimeoutForLevel(
+      currentLevel,
+      ticket.alarm_level,
+    );
+
+    const timeDiffMs = now.getTime() - new Date(baseTime).getTime();
+    const timeDiffMinutes = timeDiffMs / 60000;
+
+    if (timeDiffMinutes >= timeoutMinutes) {
+      const nextStaff = dutyService.findNextEscalationStaff(
+        ticket.id,
+        currentLevel,
+        nowStr,
+      );
+
+      if (nextStaff) {
+        const fromStaffId = ticket.assigned_staff_id;
+        const toStaffId = nextStaff.staff_id;
+        const fromLevel = currentLevel;
+        const toLevel = nextStaff.duty_level;
+
+        db.prepare(
+          `
+          UPDATE tickets
+          SET assigned_staff_id = ?,
+              handler_name = ?,
+              duty_level = ?,
+              escalation_count = escalation_count + 1,
+              last_escalated_at = ?,
+              escalated = 1,
+              alarm_level = CASE
+                WHEN alarm_level = 'normal' THEN 'warning'
+                WHEN alarm_level = 'warning' THEN 'serious'
+                WHEN alarm_level = 'serious' THEN 'critical'
+                ELSE 'critical'
+              END
+          WHERE id = ?
+        `,
+        ).run(toStaffId, nextStaff.staff_name, toLevel, nowStr, ticket.id);
+
+        db.prepare(
+          `
+          UPDATE alarms
+          SET alarm_level = CASE
+            WHEN alarm_level = 'normal' THEN 'warning'
+            WHEN alarm_level = 'warning' THEN 'serious'
+            WHEN alarm_level = 'serious' THEN 'critical'
+            ELSE 'critical'
+          END
+          WHERE id = ?
+        `,
+        ).run(ticket.alarm_id);
+
+        dutyService.recordEscalation(
+          ticket.id,
+          fromStaffId,
+          toStaffId,
+          fromLevel,
+          toLevel,
+          `超时升级：处置超过 ${timeoutMinutes} 分钟未完成（已超时 ${timeDiffMinutes.toFixed(
+            1,
+          )} 分钟）`,
+        );
+
+        escalatedCount++;
+      } else {
+        db.prepare(
+          `
+          UPDATE tickets
+          SET escalation_count = escalation_count + 1,
+              last_escalated_at = ?,
+              escalated = 1,
+              alarm_level = CASE
+                WHEN alarm_level = 'normal' THEN 'warning'
+                WHEN alarm_level = 'warning' THEN 'serious'
+                WHEN alarm_level = 'serious' THEN 'critical'
+                ELSE 'critical'
+              END
+          WHERE id = ?
+        `,
+        ).run(nowStr, ticket.id);
+
+        db.prepare(
+          `
+          UPDATE alarms
+          SET alarm_level = CASE
+            WHEN alarm_level = 'normal' THEN 'warning'
+            WHEN alarm_level = 'warning' THEN 'serious'
+            WHEN alarm_level = 'serious' THEN 'critical'
+            ELSE 'critical'
+          END
+          WHERE id = ?
+        `,
+        ).run(ticket.alarm_id);
+
+        dutyService.recordEscalation(
+          ticket.id,
+          ticket.assigned_staff_id,
+          null,
+          currentLevel,
+          currentLevel + 1,
+          `超时告警：处置超过 ${timeoutMinutes} 分钟未完成，但无更高等级值班人员可派`,
+        );
+
+        escalatedCount++;
+      }
+    }
   }
 
-  return overdueTickets.length;
+  return escalatedCount;
 }
 
 module.exports = {

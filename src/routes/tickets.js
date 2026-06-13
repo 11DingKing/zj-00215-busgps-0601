@@ -4,12 +4,27 @@ const ticketService = require("../services/ticketService");
 
 router.get("/", (req, res) => {
   try {
-    const { status, vehicleId, alarmType, page, pageSize } = req.query;
+    const {
+      status,
+      vehicleId,
+      alarmType,
+      assignedStaffId,
+      dutyLevel,
+      escalated,
+      page,
+      pageSize,
+    } = req.query;
 
     const options = {
       status,
       vehicleId: vehicleId ? parseInt(vehicleId) : undefined,
       alarmType,
+      assignedStaffId: assignedStaffId ? parseInt(assignedStaffId) : undefined,
+      dutyLevel: dutyLevel !== undefined ? parseInt(dutyLevel) : undefined,
+      escalated:
+        escalated !== undefined
+          ? escalated === "true" || escalated === "1"
+          : undefined,
       page: page ? parseInt(page) : 1,
       pageSize: pageSize ? parseInt(pageSize) : 20,
     };

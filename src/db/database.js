@@ -183,6 +183,58 @@ function initDb() {
       FOREIGN KEY (vehicle_id) REFERENCES vehicles(id),
       FOREIGN KEY (fence_id) REFERENCES electronic_fences(id)
     );
+
+    CREATE TABLE IF NOT EXISTS duty_staff (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_name TEXT NOT NULL,
+      phone TEXT,
+      email TEXT,
+      role TEXT DEFAULT 'dispatcher',
+      status INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS duty_schedule (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_id INTEGER NOT NULL,
+      duty_date TEXT NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      duty_level INTEGER DEFAULT 1,
+      alarm_types TEXT,
+      alarm_levels TEXT,
+      notes TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (staff_id) REFERENCES duty_staff(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_duty_schedule_date ON duty_schedule(duty_date);
+
+    CREATE TABLE IF NOT EXISTS duty_escalation_chain (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chain_name TEXT NOT NULL,
+      from_level INTEGER NOT NULL,
+      to_level INTEGER NOT NULL,
+      timeout_minutes INTEGER NOT NULL,
+      priority INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS ticket_escalation_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL,
+      from_staff_id INTEGER,
+      to_staff_id INTEGER NOT NULL,
+      from_level INTEGER,
+      to_level INTEGER NOT NULL,
+      reason TEXT,
+      escalated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (ticket_id) REFERENCES tickets(id),
+      FOREIGN KEY (from_staff_id) REFERENCES duty_staff(id),
+      FOREIGN KEY (to_staff_id) REFERENCES duty_staff(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ticket_escalation_ticket ON ticket_escalation_history(ticket_id);
   `);
 
   const cols = db.pragma("table_info(alarms)");
@@ -199,6 +251,34 @@ function initDb() {
   }
   if (!colNames.includes("time_period_name")) {
     db.exec("ALTER TABLE alarms ADD COLUMN time_period_name TEXT");
+  }
+
+  const ticketCols = db.pragma("table_info(tickets)");
+  const ticketColNames = ticketCols.map((c) => c.name);
+
+  if (!ticketColNames.includes("assigned_staff_id")) {
+    db.exec(
+      "ALTER TABLE tickets ADD COLUMN assigned_staff_id INTEGER REFERENCES duty_staff(id)",
+    );
+  }
+  if (!ticketColNames.includes("assigned_at")) {
+    db.exec("ALTER TABLE tickets ADD COLUMN assigned_at DATETIME");
+  }
+  if (!ticketColNames.includes("duty_level")) {
+    db.exec("ALTER TABLE tickets ADD COLUMN duty_level INTEGER DEFAULT 1");
+  }
+  if (!ticketColNames.includes("escalation_count")) {
+    db.exec(
+      "ALTER TABLE tickets ADD COLUMN escalation_count INTEGER DEFAULT 0",
+    );
+  }
+  if (!ticketColNames.includes("first_assigned_staff_id")) {
+    db.exec(
+      "ALTER TABLE tickets ADD COLUMN first_assigned_staff_id INTEGER REFERENCES duty_staff(id)",
+    );
+  }
+  if (!ticketColNames.includes("last_escalated_at")) {
+    db.exec("ALTER TABLE tickets ADD COLUMN last_escalated_at DATETIME");
   }
 }
 
